@@ -1,14 +1,13 @@
-/** 数据目录与持久化（契约 §8.1 / §13）。
+/** 数据目录与持久化。
  *
  *  $DSH_HOME/data/dsh-plugin-manmanbuy/
- *  ├── token.txt     0600 普通文件，原子写（3rd_session）
- *  ├── dev_id.txt    0600 普通文件，原子写（unionId）—— 与 session 分开存，换票时不动它
- *  ├── state.json    导入记录 / 会话结论 / 探针 / 上次成功 / 最近错误（不含密钥）
- *  ├── settings.json 页签写入的 proxy、probeIntervalMin 覆盖（不含密钥）
- *  └── engine.log    探针与导入日志（不含密钥）
+ *  ├── web-session.json 0600 网页登录 cookie（唯一凭据文件，由 web.ts 读写）
+ *  ├── state.json       会话结论 / 探针 / 上次成功 / 最近错误（不含密钥）
+ *  ├── settings.json    页签写入的 proxy、probeIntervalMin 覆盖（不含密钥）
+ *  └── engine.log       探针与登录日志（不含密钥）
  *
- *  纪律：任何写入都是「临时文件 → chmod → rename」；token / dev_id 任何时刻落盘都是 0600。
- *  读取一律 trim()，空串视为未配置。只写不打印：本文件不返回任何票值。
+ *  纪律：任何写入都是「临时文件 → chmod → rename」；凭据文件任何时刻落盘都是 0600。
+ *  只写不打印：本文件不返回任何凭据值。
  */
 import {
   appendFileSync,
@@ -39,15 +38,6 @@ export function dataDir(configured?: string): string {
   const home = process.env.DSH_HOME && process.env.DSH_HOME.length > 0 ? process.env.DSH_HOME : join(homedir(), '.dsh')
   return join(home, 'data', 'dsh-plugin-manmanbuy')
 }
-
-export function tokenPath(cfg: ConfigLike): string {
-  return join(dataDir(cfg.dataDir), 'token.txt')
-}
-
-export function devIdPath(cfg: ConfigLike): string {
-  return join(dataDir(cfg.dataDir), 'dev_id.txt')
-}
-
 export function statePath(cfg: ConfigLike): string {
   return join(dataDir(cfg.dataDir), 'state.json')
 }
@@ -84,39 +74,6 @@ export function atomicWrite(path: string, text: string, mode?: number, mtimeMs?:
   }
   renameSync(tmp, path)
 }
-
-/**
- * 同上，但 rename 前再 lstat 一次目标（契约 §8.5 并发保护）：
- * 这期间目标出现了就丢弃临时文件、返回 false。
- */
-export function atomicWriteExclusive(path: string, text: string, mode: number, mtimeMs?: number): boolean {
-  mkdirSync(dirname(path), { recursive: true })
-  const tmp = path + '.tmp'
-  writeFileSync(tmp, text, 'utf-8')
-  try {
-    chmodSync(tmp, mode)
-  } catch {
-    /* 尽力而为 */
-  }
-  if (mtimeMs !== undefined && Number.isFinite(mtimeMs)) {
-    try {
-      utimesSync(tmp, mtimeMs / 1000, mtimeMs / 1000)
-    } catch {
-      /* 同上 */
-    }
-  }
-  if (lexists(path)) {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      /* ignore */
-    }
-    return false
-  }
-  renameSync(tmp, path)
-  return true
-}
-
 /** lstat 存在的判断：连断链软链也算「存在」。 */
 export function lexists(path: string): boolean {
   try {
@@ -136,135 +93,9 @@ export function readJson<T>(path: string): T | null {
     return null
   }
 }
-
-/**
- * 运行期读取票 / dev_id 的唯一入口（K-8.3 / t8 R-7）：只认数据目录自己的**普通文件**。
- * 软链、目录、FIFO 一律视为未配置——不跟随链接读，避免运行期把外部工具目录变成隐式依赖。
- * 启动期的 hardenFile 会把软链收敛成普通文件；运行期被换成软链则拒绝读取，
- * 状态卡仍会通过 tokenMeta.symlink=true 如实告警。
- */
-function readSecret(path: string): string {
-  try {
-    if (!lstatSync(path).isFile()) return ''
-    return readFileSync(path, 'utf-8').trim()
-  } catch {
-    return ''
-  }
-}
-
-export function loadToken(cfg: ConfigLike): string {
-  return readSecret(tokenPath(cfg))
-}
-
-export function loadDevId(cfg: ConfigLike): string {
-  return readSecret(devIdPath(cfg))
-}
-
-export function saveToken(cfg: ConfigLike, token: string): void {
-  atomicWrite(tokenPath(cfg), token.trim() + '\n', 0o600)
-}
-
-export function saveDevId(cfg: ConfigLike, devId: string): void {
-  atomicWrite(devIdPath(cfg), devId.trim() + '\n', 0o600)
-}
-
-export interface HardenedFile {
-  migrated: boolean
-  source?: string
-}
-
-/**
- * 软链自愈（K-8.4）：`token.txt` / `dev_id.txt` 若是软链（旧布局指向外部工具目录），
- * 把目标内容读出来落成数据目录自己的普通文件（0600），删除软链，返回是否迁移。
- * 链接目标读不出内容时保持原状，由状态卡报未配置。
- */
-export function hardenFile(path: string): HardenedFile {
-  try {
-    if (!lstatSync(path).isSymbolicLink()) return { migrated: false }
-  } catch {
-    return { migrated: false }
-  }
-  let content = ''
-  try {
-    content = readFileSync(path, 'utf-8').trim()
-  } catch {
-    content = ''
-  }
-  if (content === '') return { migrated: false }
-  let target: string | undefined
-  try {
-    target = readlinkSync(path)
-  } catch {
-    target = undefined
-  }
-  try {
-    unlinkSync(path)
-  } catch {
-    return { migrated: false }
-  }
-  atomicWrite(path, content + '\n', 0o600)
-  return { migrated: true, source: target }
-}
-
-export interface TokenMeta {
-  configured: boolean
-  length: number
-  updated_at: string | null
-  age_hours: number | null
-  mode: string | null
-  symlink: boolean
-}
-
 function octalMode(mode: number): string {
   return '0' + (mode & 0o777).toString(8).padStart(3, '0')
 }
-
-/** 只给元数据（P-8.7b）：configured / length / updated_at / age_hours / mode / symlink。 */
-export function tokenMeta(cfg: ConfigLike): TokenMeta {
-  const p = tokenPath(cfg)
-  if (!lexists(p)) return { configured: false, length: 0, updated_at: null, age_hours: null, mode: null, symlink: false }
-  let symlink = false
-  try {
-    symlink = lstatSync(p).isSymbolicLink()
-  } catch {
-    symlink = false
-  }
-  // 软链 → readSecret 返回 ''（拒绝跟随），configured=false；symlink 仍如实报 true 供状态卡告警。
-  const content = readSecret(p)
-  let updatedAt: string | null = null
-  let ageHours: number | null = null
-  let mode: string | null = null
-  try {
-    const st = symlink ? lstatSync(p) : statSync(p)
-    updatedAt = st.mtime.toISOString()
-    ageHours = Math.round(((Date.now() - st.mtimeMs) / 3_600_000) * 10) / 10
-    mode = octalMode(st.mode)
-  } catch {
-    /* 元数据尽力而为 */
-  }
-  return { configured: content.length > 0, length: content.length, updated_at: updatedAt, age_hours: ageHours, mode, symlink }
-}
-
-/** dev_id 的元数据（不回显值）。 */
-export function devIdMeta(cfg: ConfigLike): { configured: boolean; length: number; updated_at: string | null; symlink: boolean } {
-  const p = devIdPath(cfg)
-  if (!lexists(p)) return { configured: false, length: 0, updated_at: null, symlink: false }
-  let symlink = false
-  try {
-    symlink = lstatSync(p).isSymbolicLink()
-  } catch {
-    symlink = false
-  }
-  const content = readSecret(p)
-  let updatedAt: string | null = null
-  try {
-    updatedAt = (symlink ? lstatSync(p) : statSync(p)).mtime.toISOString()
-  } catch {
-    /* ignore */
-  }
-  return { configured: content.length > 0, length: content.length, updated_at: updatedAt, symlink }
-}
-
 // ---------------- state.json ----------------
 
 export type SessionResult = 'alive' | 'dead' | 'unknown'
@@ -373,19 +204,6 @@ export function recordConclusion(cfg: ConfigLike, c: Conclusion): void {
     }
   })
 }
-
-/**
- * 契约 I-8.4c：用户通过 `mmb_token set`（或设置页）自己写票时，同样写 attempted_at，
- * result 记 `skipped_user_set` —— 用户已经自持，不需要再导入。
- * 这里只写 state，不碰旧凭证路径（所以可以放在 store，tools 可 import）。
- */
-export function markImportUserSet(cfg: ConfigLike): void {
-  const at = new Date().toISOString()
-  patchState(cfg, (st) => {
-    st.import = { attempted_at: at, result: 'skipped_user_set' }
-  })
-}
-
 // ---------------- settings.json（页签的两项覆盖） ----------------
 
 export interface SettingsFile {

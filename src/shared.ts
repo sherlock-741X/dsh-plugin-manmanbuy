@@ -6,12 +6,15 @@ export type Stage =
   | 'timeout'
   | 'http_error'
   | 'parse_error'
-  | 'token_dead'
   | 'api_error'
   | 'not_found'
   | 'bad_input'
   | 'config_missing'
   | 'internal_error'
+  // 网页通道（2026-12 起）：扫码登录与会话失效、上游非预期形态
+  | 'login_required'
+  | 'unexpected_response'
+  | 'upstream_state'
 
 export class MmbError extends Error {
   override readonly name = 'MmbError'
@@ -72,9 +75,6 @@ export const CALIBER_LABEL: Record<Caliber, string> = {
   unknown: '未知',
 }
 
-/** 会话票与 dev_id 的格式（契约 §8.2）。 */
-export const SESSION_RE = /^[A-Za-z0-9_-]{16,256}$/
-export const DEV_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
 
 /** 只写不打印：把已知密钥值从任意文本里抹掉（契约 §8.7d）。 */
 export function maskSecrets(text: string, secrets: readonly string[]): string {

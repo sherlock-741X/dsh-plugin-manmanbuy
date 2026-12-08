@@ -191,7 +191,7 @@ if (plugin !== null) {
   check('V6a apply 不抛错（临时数据目录 + importFromHermes:false）', applyThrew === '', applyThrew)
 
   const names = run.tools.map((t) => (t && typeof t.name === 'string' ? t.name : String(t))).sort()
-  const expected = ['mmb_prom', 'mmb_search', 'mmb_status', 'mmb_token', 'mmb_trend']
+  const expected = ['mmb_login', 'mmb_search', 'mmb_status', 'mmb_trend']
   check('V2 stub tools.register 恰为 5 个工具（无多无少）', JSON.stringify(names) === JSON.stringify(expected), JSON.stringify(names))
 
   check(

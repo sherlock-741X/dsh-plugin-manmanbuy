@@ -1,14 +1,10 @@
-/** 配置面（契约 §4）：全部 volatile（改配置即时生效，不做启动期快照）。
- *  零密钥字段：session / dev_id / 它们的片段或哈希一律不进配置面（C-4.1）。 */
+/** 配置面：全部 volatile（改配置即时生效，不做启动期快照）。
+ *  零密钥字段：登录 cookie 与它的片段一律不进配置面——只落数据目录的 0600 文件。 */
 import Schema from '@deepseek-ai/schemastery'
 
 export interface Config {
-  /** 搜索与到手价共享的主机根地址（末尾无斜杠）。 */
-  readonly searchBaseUrl?: string
-  /** 历史曲线端点主机根地址。 */
-  readonly historyBaseUrl?: string
-  /** 杂项分发端点主机根地址（不作探针）。 */
-  readonly miscBaseUrl?: string
+  /** 网页通道（历史价格查询工具站）根地址。 */
+  readonly webBaseUrl?: string
   /** 单个 HTTP 请求的预算毫秒；非法值一律回落 20000。 */
   readonly timeoutMs?: number
   /** 数据目录；空 = $DSH_HOME/data/dsh-plugin-manmanbuy。 */
@@ -17,34 +13,25 @@ export interface Config {
   readonly proxy?: string
   /** 探针间隔分钟；0 = 关闭。 */
   readonly probeIntervalMin?: number
-  /** 是否允许首次启动时一次性只读导入旧凭证。 */
-  readonly importFromHermes?: boolean
   /** 旧凭证文件完整路径；空 = 内置默认（只给离线烟测喂夹具用）。 */
   readonly importSourcePath?: string
 }
 
 export const CONFIG_DEFAULTS = {
-  searchBaseUrl: 'https://apapia-search-weblogic.manmanbuy.com',
-  historyBaseUrl: 'https://apapia-history.manmanbuy.com',
-  miscBaseUrl: 'https://apapia.manmanbuy.com',
+  /** 网页通道（历史价格查询工具站）根地址；扫码登录后所有查询都走这里。 */
+  webBaseUrl: 'https://tool.manmanbuy.com',
   timeoutMs: 20000,
   dataDir: '',
   proxy: '',
   probeIntervalMin: 360,
-  importFromHermes: true,
-  importSourcePath: '',
 } as const
 
 const fields = () => ({
-  searchBaseUrl: Schema.string().default(CONFIG_DEFAULTS.searchBaseUrl).description('搜索 + 到手价主机根地址'),
-  historyBaseUrl: Schema.string().default(CONFIG_DEFAULTS.historyBaseUrl).description('历史曲线主机根地址'),
-  miscBaseUrl: Schema.string().default(CONFIG_DEFAULTS.miscBaseUrl).description('杂项分发主机根地址（不作探针）'),
+    webBaseUrl: Schema.string().default(CONFIG_DEFAULTS.webBaseUrl).description('网页通道根地址（扫码登录后查询走这里）'),
   timeoutMs: Schema.number().default(CONFIG_DEFAULTS.timeoutMs).description('单次 HTTP 预算（毫秒）'),
   dataDir: Schema.string().default('').description('数据目录（空 = 宿主数据目录）'),
   proxy: Schema.string().default('').description('HTTP(S) 代理；空 = 直连'),
   probeIntervalMin: Schema.number().default(CONFIG_DEFAULTS.probeIntervalMin).description('会话探针间隔（分钟，0=关闭）'),
-  importFromHermes: Schema.boolean().default(true).description('首次启动允许一次性只读导入旧凭证'),
-  importSourcePath: Schema.string().default('').description('旧凭证文件路径（空 = 内置默认；仅烟测用）'),
 })
 
 /** 新代（dsh >= 0.2）配置：全部 volatile 引用。 */
@@ -87,7 +74,7 @@ export function probeIntervalOf(raw: unknown): number {
   return Math.floor(n)
 }
 
-/** 主机根地址：去尾部斜杠，缺省回落契约默认值。 */
+/** 主机根地址：去尾部斜杠，缺省回落到网页通道默认值。 */
 export function baseUrlOf(v: unknown, fallback: string): string {
   const s = typeof v === 'string' ? v.trim() : ''
   const base = s === '' ? fallback : s

@@ -1,18 +1,14 @@
-# dsh bundle patch for dsh-plugin-manmanbuy 0.1.0（只读：搜索 / 历史曲线 / 到手价 + 会话票自持 + 业务端点探针）。
+# dsh bundle patch for dsh-plugin-manmanbuy 0.2.0（只读：比价搜索 / 历史曲线 + 微信扫码登录 + 登录态探针）。
 #
-# 零密钥字段：会话票与 dev_id 是机器资产，落在宿主数据目录
-#   $DSH_HOME/data/dsh-plugin-manmanbuy/{token.txt(0600), dev_id.txt(0600), state.json, settings.json, engine.log}
-# 四个端点分布在三台主机：搜索与到手价共用 searchBaseUrl，历史曲线走 historyBaseUrl，杂项分发走 miscBaseUrl。
+# 零密钥字段：登录 cookie 是账号级凭据，只落宿主数据目录的 0600 文件，不进配置面：
+#   $DSH_HOME/data/dsh-plugin-manmanbuy/{web-session.json(0600), state.json, settings.json, engine.log}
+# 通道：全部走网页端（tool.manmanbuy.com / s.manmanbuy.com），不再使用微信小程序 3rd_session。
 - insert:
     - id: dsh-plugin-manmanbuy
       name: dsh-plugin-manmanbuy
       config:
-        searchBaseUrl: https://apapia-search-weblogic.manmanbuy.com   # 搜索 + 到手价（prom2）主机
-        historyBaseUrl: https://apapia-history.manmanbuy.com           # 历史曲线 trendApp.ashx 主机
-        miscBaseUrl: https://apapia.manmanbuy.com                      # 杂项分发 index_json.ashx 主机（不作探针）
-        timeoutMs: 20000                                               # 单次 HTTP 预算（毫秒）
-        dataDir: ''                                                     # 空 = $DSH_HOME/data/dsh-plugin-manmanbuy
-        proxy: ''                                                       # 空 = 直连；http:// 或 https://
-        probeIntervalMin: 360                                           # 会话探针间隔分钟（0 = 关闭）
-        importFromHermes: true                                          # 首次启动是否允许一次性只读导入旧凭证
-        importSourcePath: ''                                            # 旧凭证文件路径；空 = 内置默认（仅离线烟测喂夹具用）
+        webBaseUrl: https://tool.manmanbuy.com   # 网页通道根地址（历史价格查询工具站）
+        timeoutMs: 20000                          # 单次 HTTP 预算（毫秒）
+        dataDir: ''                               # 空 = $DSH_HOME/data/dsh-plugin-manmanbuy
+        proxy: ''                                 # 空 = 直连；http:// 或 https://
+        probeIntervalMin: 360                     # 登录态探针间隔分钟（0 = 关闭）

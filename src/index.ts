@@ -1,81 +1,63 @@
 /** dsh-plugin-manmanbuy —— 慢慢买「历史价格查询」只读插件（纯 TS，node 内置能力，零运行时第三方依赖）。
  *
- *  三件事：
- *  1. 数据面：搜索 / 历史曲线 / 到手价 / 杂项分发四个端点（§6）；
- *  2. 会话票自持：首次从旧凭证一次性**只读**导入，之后只认数据目录里的 0600 普通文件（§8）；
- *  3. 真实业务端点探针：打最小搜索，票死如实报 dead（§9；禁用杂项分发端点假绿，见 endpoints.misc）。
+ *  网页通道版（2026-12 起，已替换微信小程序通道）：
+ *  1. 登录：设置页/工具出微信扫码二维码，服务端直连，扫完拿一年期 cookie；
+ *  2. 查询：先打开工具页取票据，再带签名调接口——路径与真人点击一致；
+ *  3. 探针：定时打开一次工具页判断登录态是否仍然有效。
  *
- *  启动期只做两件事：加固 token 文件（软链自愈）+ 评估一次导入。都不抛错、不阻断启动。
+ *  启动期不再做任何凭证导入；数据目录只放登录 cookie、状态、日志与页签设置。
  */
 import type { Context } from '@deepseek-ai/cordis'
+
 import { Config, liveConfig, type Config as ConfigType } from './config.js'
-import { createEndpoints } from './endpoints.js'
-import { postForm, type Transport } from './http.js'
-import { ensureLegacyImport, type ImportOutcome } from './legacy-import.js'
-import { classifySession } from './session.js'
 import { parseMsDate, parseSeries, stripJsonp } from './parse.js'
 import { Scheduler, probeNow } from './probe.js'
 import { registerManmanbuyRoutes } from './routes.js'
-import { devIdPath, hardenFile, tokenPath } from './store.js'
-import { createToolHandlers, registerManmanbuyTools, summarize, type SchedulerLike, type ToolDeps } from './tools.js'
+import { createToolHandlers, registerManmanbuyTools, summarize, type ToolDeps } from './tools.js'
+import { loadWebSession, parseSetCookies, parseSearchRows, rotateTicket, signParams, webSessionPath } from './web.js'
 
 export const name = 'dsh-plugin-manmanbuy'
 export const inject = ['tools']
 export { Config }
 
-export interface ApplyOnceResult {
-  hardened: { token: boolean; dev_id: boolean }
-  import: ImportOutcome
-}
-
-/** 启动期的加固与一次性导入（`__test.applyOnce` 也走这一份，不写第二套）。 */
-export function applyOnce(cfg: ConfigType): ApplyOnceResult {
-  const token = hardenFile(tokenPath(cfg))
-  const dev = hardenFile(devIdPath(cfg))
-  if (token.migrated) console.warn('[dsh-plugin-manmanbuy] token.txt 原本是软链接，已复制成本地普通文件（0600）并删除软链接')
-  if (dev.migrated) console.warn('[dsh-plugin-manmanbuy] dev_id.txt 原本是软链接，已复制成本地普通文件（0600）并删除软链接')
-  const importOutcome = ensureLegacyImport(cfg)
-  return { hardened: { token: token.migrated, dev_id: dev.migrated }, import: importOutcome }
-}
-
 export function apply(ctx: Context, config: ConfigType = {} as ConfigType): void {
   const cfg = liveConfig(config)
 
-  // 1) 自愈 + 一次性只读导入（失败只落 state.import.result，不阻断启动）
-  applyOnce(cfg)
-
-  // 2) 工具与路由共用一个 scheduler（探针计划），业务实现也只有一份
-  const scheduler = new Scheduler(cfg, { post: postForm })
-  const deps: ToolDeps = { post: postForm, scheduler }
+  // 工具与路由共用一个 scheduler（探针计划），业务实现只有一份
+  const scheduler = new Scheduler(cfg)
+  const deps: ToolDeps = { scheduler }
   registerManmanbuyTools(ctx as unknown as { tools: { register: (t: unknown) => void } }, cfg, deps)
-  registerManmanbuyRoutes(ctx as unknown as { inject: (deps: string[], cb: (cctx: unknown) => void) => void }, cfg, deps)
+  registerManmanbuyRoutes(ctx as unknown as { inject: (d: string[], cb: (c: unknown) => void) => void }, cfg, deps)
 
-  // 3) 探针定时器随插件 effect 安装/卸载（§9.2）
+  // 探针定时器随插件 effect 安装/卸载
   const c = ctx as unknown as { effect?: (fn: () => () => void, label?: string) => unknown }
   if (typeof c.effect === 'function') {
-    c.effect(() => {
-      scheduler.start()
-      return () => scheduler.stop()
-    }, 'manmanbuy: probe')
+    c.effect(
+      () => {
+        scheduler.start()
+        return () => scheduler.stop()
+      },
+      'manmanbuy: probe',
+    )
   } else {
     scheduler.start()
   }
 }
 
-/**
- * 离线烟测注入口（契约 §14.1）。传输层可注入：`post` 换成假实现就全程零网络。
- */
+/** 离线烟测注入口：全部可注入、零网络。 */
 export const __test = {
   stripJsonp,
-  classifySession,
   parseSeries,
   parseMsDate,
   summarize,
-  applyOnce,
-  endpoints: (post: Transport, cfg: ConfigType, token: string, devId: string) =>
-    createEndpoints(post, cfg, { token, devId }),
-  tools: (post: Transport, cfg: ConfigType, scheduler?: SchedulerLike) => createToolHandlers(scheduler === undefined ? { post } : { post, scheduler }, cfg),
-  probeNow: (post: Transport, cfg: ConfigType) => probeNow(cfg, { post }),
-  postForm,
-  createScheduler: (cfg: ConfigType, post: Transport) => new Scheduler(cfg, { post }),
+  handlers: (cfg: ConfigType, deps: ToolDeps) => createToolHandlers(deps, cfg),
+  probeNow: (cfg: ConfigType) => probeNow(cfg),
+  scheduler: (cfg: ConfigType) => new Scheduler(cfg),
+  // 网页通道纯函数（可在离线测试里断言）
+  signParams,
+  rotateTicket,
+  parseSetCookies,
+  parseSearchRows,
+  webSessionPath,
+  loadWebSession,
 }
